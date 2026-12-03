@@ -264,6 +264,11 @@ _DIFFUSION_MODELS = {
         "pipeline_internvla_a1",
         "InternVLAA1Pipeline",
     ),
+    "Alpamayo2EdgePipeline": (
+        "alpamayo2_edge",
+        "pipeline_alpamayo2_edge",
+        "Alpamayo2EdgePipeline",
+    ),
     "Alpamayo2SuperPipeline": (
         "alpamayo2_super",
         "pipeline_alpamayo2_super",
@@ -571,8 +576,7 @@ _NO_CACHE_ACCELERATION = {
     # instead of erroring.
     "Pi0Pipeline",
     "Pi05Pipeline",
-    # Alpamayo 2 Super's action expert likewise runs its own Euler loop over a
-    # transferred KV prefix, with no DiT block list.
+    "Alpamayo2EdgePipeline",
     "Alpamayo2SuperPipeline",
     # SAM3 is a single forward pass with no denoising steps to cache.
     "Sam3Model",
