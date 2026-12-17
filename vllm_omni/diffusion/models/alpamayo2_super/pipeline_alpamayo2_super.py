@@ -24,6 +24,7 @@ from vllm.utils.torch_utils import set_default_torch_dtype
 
 from vllm_omni.diffusion.data import DiffusionOutput, OmniDiffusionConfig
 from vllm_omni.diffusion.distributed.utils import get_local_device
+from vllm_omni.diffusion.graph import build_denoise_graph_runner, release_denoise_graphs_after_denoise
 from vllm_omni.diffusion.model_loader.diffusers_loader import DiffusersPipelineLoader
 from vllm_omni.diffusion.models.alpamayo2_super.action_expert import Alpamayo2SuperActionExpert
 from vllm_omni.diffusion.request import OmniDiffusionRequest
@@ -117,6 +118,11 @@ class Alpamayo2SuperPipeline(nn.Module):
             for shard in _expert_shards(od_config.model, od_config.revision)
         ]
         self.to(self.device)
+        self._denoise_graph_runner = build_denoise_graph_runner(od_config, self._denoise, "Alpamayo 2 action expert")
+
+    def release_captured_graphs(self) -> None:
+        if self._denoise_graph_runner is not None:
+            self._denoise_graph_runner.clear()
 
     def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> set[str]:
         params = dict(self.named_parameters())
@@ -228,6 +234,40 @@ class Alpamayo2SuperPipeline(nn.Module):
             [torch.randn(1, num_waypoints, action_dim, device=device, generator=self._generator(row)) for row in rows]
         )
         time_steps = torch.linspace(0.0, 1.0, num_steps + 1, device=device)
+        runner = self._denoise_graph_runner if num_steps == _DEFAULT_STEPS else None
+        denoise = runner if runner is not None else self._denoise
+        try:
+            action = denoise(
+                action=action,
+                time_steps=time_steps,
+                position_ids=position_ids,
+                attention_mask=attention_mask,
+                storage=prefix.storage,
+            )
+        finally:
+            if runner is not None:
+                release_denoise_graphs_after_denoise(self.od_config, runner)
+
+        history_xyz = torch.stack([row.history[0] for row in rows])
+        history_rot = torch.stack([row.history[1] for row in rows])
+        trajectory_xyz, _ = expert.action_space.action_to_traj(action, history_xyz, history_rot)
+        return list(trajectory_xyz.cpu().unbind(0))
+
+    def _denoise(
+        self,
+        *,
+        action: torch.Tensor,
+        time_steps: torch.Tensor,
+        position_ids: torch.Tensor,
+        attention_mask: torch.Tensor,
+        storage: list[tuple[torch.Tensor, torch.Tensor]],
+    ) -> torch.Tensor:
+        """Keep all request-specific tensors visible to the graph runner."""
+        expert = self.expert
+        batch, num_waypoints, action_dim = action.shape
+        prefix = _ActionCache(attention_mask.shape[-1] - num_waypoints)
+        prefix.storage = storage
+        num_steps = time_steps.shape[0] - 1
         for i in range(num_steps):
             hidden = expert.expert(
                 inputs_embeds=expert.action_in_proj(action, time_steps[i].expand(batch, 1, 1)),
@@ -240,11 +280,7 @@ class Alpamayo2SuperPipeline(nn.Module):
             velocity = expert.action_out_proj(hidden).view(batch, num_waypoints, action_dim)
             # A (1, 1, 1) step keeps the update in float32, as in the reference.
             action = action + (time_steps[i + 1] - time_steps[i]).view(1, 1, 1) * velocity
-
-        history_xyz = torch.stack([row.history[0] for row in rows])
-        history_rot = torch.stack([row.history[1] for row in rows])
-        trajectory_xyz, _ = expert.action_space.action_to_traj(action, history_xyz, history_rot)
-        return list(trajectory_xyz.cpu().unbind(0))
+        return action
 
     def _generator(self, row: _Row) -> torch.Generator:
         params = row.request.sampling_params

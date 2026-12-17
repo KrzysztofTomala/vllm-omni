@@ -102,6 +102,7 @@ def _make_pipeline() -> Alpamayo2SuperPipeline:
     pipeline = Alpamayo2SuperPipeline.__new__(Alpamayo2SuperPipeline)
     nn.Module.__init__(pipeline)
     pipeline.device = torch.device("cpu")
+    pipeline._denoise_graph_runner = None
     pipeline.history_steps = 16
     pipeline.expert = Alpamayo2SuperActionExpert(_TINY_EXPERT).eval()
     return pipeline
@@ -284,7 +285,9 @@ def test_pipeline_reads_config_and_weights_at_the_configured_revision(monkeypatc
     monkeypatch.setattr(module, "get_hf_file_to_dict", get_hf_file_to_dict)
     monkeypatch.setattr(module, "get_local_device", lambda: torch.device("cpu"))
 
-    pipeline = Alpamayo2SuperPipeline(od_config=SimpleNamespace(model="repo", revision="pinned", dtype=torch.float32))
+    pipeline = Alpamayo2SuperPipeline(
+        od_config=SimpleNamespace(model="repo", revision="pinned", dtype=torch.float32, diffusion_use_graph=False)
+    )
 
     assert calls == [("config", "repo", "pinned"), ("index", "repo", "pinned")]
     assert [(source.revision, source.allow_patterns_overrides) for source in pipeline.weights_sources] == [

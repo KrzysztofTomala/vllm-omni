@@ -213,6 +213,20 @@ assert trajectories.shape == (6, 64, 3)
 
 The client needs `pip install openpi-client`.
 
+### Optional action expert graph replay
+
+For repeated requests with the same trajectory batch size and maximum
+reasoning prefix length, add this option to the serve command:
+
+```bash
+--stage-overrides '{"1":{"enforce_eager":false,"diffusion_use_graph":true}}'
+```
+
+Stage 1 captures the default ten denoising steps together. Other step
+counts run eagerly. Capture adds latency on a new shape and retains GPU
+memory for the graph and its input buffers, including the reasoning KV.
+Leave the eager default in place for variable shapes or limited GPU memory.
+
 ## Verification
 
 The script ends with its check: one `(64, 3)` trajectory of finite positions.

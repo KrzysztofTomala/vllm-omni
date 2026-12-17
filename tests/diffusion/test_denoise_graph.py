@@ -311,3 +311,29 @@ def test_warn_if_denoise_graph_unsupported(monkeypatch, use_graph, has_runner, w
     graph_mod.warn_if_denoise_graph_unsupported(SimpleNamespace(diffusion_use_graph=use_graph), pipeline)
 
     assert bool(warnings) is warns
+
+
+def test_alpamayo_action_graph_refreshes_inputs_and_releases_storage(platform):
+    from tests.diffusion.models.alpamayo2_super.test_action_expert import _expert_request, _make_pipeline, _run
+    from vllm_omni.diffusion.models.alpamayo2_super.pipeline_alpamayo2_super import ACTIONS_KEY
+
+    eager = _make_pipeline()
+    pipeline = _make_pipeline()
+    pipeline.od_config = _od_config()
+    runner = build_denoise_graph_runner(pipeline.od_config, pipeline._denoise, "Alpamayo 2 action expert")
+    assert runner is not None
+    pipeline._denoise_graph_runner = runner
+
+    def sample(model, length, seed, steps):
+        requests = [_expert_request(length, seed), _expert_request(9, seed + 1)]
+        for req in requests:
+            req.sampling_params.num_inference_steps = steps
+        return torch.stack([result.output[ACTIONS_KEY] for result in _run(model, *requests)])
+
+    for length, seed, steps in [(5, 1, 10), (7, 1, 10), (7, 3, 10), (5, 1, 2)]:
+        expected = sample(eager, length, seed, steps)
+        torch.testing.assert_close(sample(pipeline, length, seed, steps), expected, rtol=0, atol=0)
+    assert runner.captures == 1
+    assert runner.replays == 3
+    pipeline.release_captured_graphs()
+    assert runner.num_graphs == 0

@@ -98,6 +98,7 @@ def _make_pipeline() -> Alpamayo2EdgePipeline:
     pipeline = Alpamayo2EdgePipeline.__new__(Alpamayo2EdgePipeline)
     nn.Module.__init__(pipeline)
     pipeline.device = torch.device("cpu")
+    pipeline._denoise_graph_runner = None
     pipeline.history_steps = 20
     pipeline.expert = Alpamayo2SuperActionExpert(_TINY_EXPERT).eval()
     return pipeline
