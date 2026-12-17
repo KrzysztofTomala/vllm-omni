@@ -20,6 +20,7 @@ import torch
 from torch import nn
 from transformers import DynamicCache, PretrainedConfig
 from vllm.transformers_utils.config import get_hf_file_to_dict
+from vllm.utils.math_utils import round_up
 from vllm.utils.torch_utils import set_default_torch_dtype
 
 from vllm_omni.diffusion.data import DiffusionOutput, OmniDiffusionConfig
@@ -36,6 +37,7 @@ ACTIONS_KEY = "actions"
 
 _WEIGHT_PREFIX = "expert."
 _DEFAULT_STEPS = 10
+_GRAPH_PREFIX_BUCKET = 128
 
 
 def _expert_shards(model: str, revision: str | None) -> list[str | None]:
@@ -191,11 +193,11 @@ class Alpamayo2SuperPipeline(nn.Module):
         torch.accelerator.empty_cache()
         return outputs
 
-    def _batched_prefix(self, rows: list[_Row]) -> tuple[_ActionCache, torch.Tensor, int]:
+    def _batched_prefix(self, rows: list[_Row], *, bucket_size: int = 1) -> tuple[_ActionCache, torch.Tensor, int]:
         """Right-pad the rows' prefixes into one cache; returns it, the lengths and the padded length."""
         # forward() has checked that each transfer covers exactly its prefix.
         lengths = [int(row.metadata["prefix_len"]) for row in rows]
-        padded_len = max(lengths)
+        padded_len = round_up(max(lengths), bucket_size)
         received = [row.kv for row in rows]
         cache = _ActionCache(padded_len)
         num_waypoints, _ = self.expert.action_space.get_action_space_dims()
@@ -219,7 +221,9 @@ class Alpamayo2SuperPipeline(nn.Module):
         device = self.device
         batch = len(rows)
         num_waypoints, action_dim = expert.action_space.get_action_space_dims()
-        prefix, lengths, padded_len = self._batched_prefix(rows)
+        runner = self._denoise_graph_runner if num_steps == _DEFAULT_STEPS else None
+        bucket_size = _GRAPH_PREFIX_BUCKET if runner is not None and runner.enabled else 1
+        prefix, lengths, padded_len = self._batched_prefix(rows, bucket_size=bucket_size)
 
         trigger = torch.tensor([row.metadata["trigger_position"] for row in rows], device=device)  # [batch, 3]
         position_ids = (trigger.T[:, :, None] + 1 + torch.arange(num_waypoints, device=device)).long()
@@ -234,7 +238,6 @@ class Alpamayo2SuperPipeline(nn.Module):
             [torch.randn(1, num_waypoints, action_dim, device=device, generator=self._generator(row)) for row in rows]
         )
         time_steps = torch.linspace(0.0, 1.0, num_steps + 1, device=device)
-        runner = self._denoise_graph_runner if num_steps == _DEFAULT_STEPS else None
         denoise = runner if runner is not None else self._denoise
         try:
             action = denoise(

@@ -315,7 +315,7 @@ def test_warn_if_denoise_graph_unsupported(monkeypatch, use_graph, has_runner, w
 
 def test_alpamayo_action_graph_refreshes_inputs_and_releases_storage(platform):
     from tests.diffusion.models.alpamayo2_super.test_action_expert import _expert_request, _make_pipeline, _run
-    from vllm_omni.diffusion.models.alpamayo2_super.pipeline_alpamayo2_super import ACTIONS_KEY
+    from vllm_omni.diffusion.models.alpamayo2_super.pipeline_alpamayo2_super import _GRAPH_PREFIX_BUCKET, ACTIONS_KEY
 
     eager = _make_pipeline()
     pipeline = _make_pipeline()
@@ -330,10 +330,24 @@ def test_alpamayo_action_graph_refreshes_inputs_and_releases_storage(platform):
             req.sampling_params.num_inference_steps = steps
         return torch.stack([result.output[ACTIONS_KEY] for result in _run(model, *requests)])
 
-    for length, seed, steps in [(5, 1, 10), (7, 1, 10), (7, 3, 10), (5, 1, 2)]:
-        expected = sample(eager, length, seed, steps)
-        torch.testing.assert_close(sample(pipeline, length, seed, steps), expected, rtol=0, atol=0)
-    assert runner.captures == 1
-    assert runner.replays == 3
+    width = _GRAPH_PREFIX_BUCKET
+    pack = eager._batched_prefix
+
+    def padded_reference(rows, *, bucket_size):
+        assert bucket_size == 1
+        return pack(rows, bucket_size=width)
+
+    eager._batched_prefix = padded_reference
+    for length, seed in [(width - 1, 1), (width, 1), (width, 3), (width + 1, 2), (width - 2, 4)]:
+        expected = sample(eager, length, seed, 10)
+        torch.testing.assert_close(sample(pipeline, length, seed, 10), expected, rtol=0, atol=0)
+    assert runner.captures == 2
+    assert runner.replays == 5
+
+    eager._batched_prefix = pack
+    torch.testing.assert_close(sample(pipeline, 5, 1, 2), sample(eager, 5, 1, 2), rtol=0, atol=0)
+    assert runner.replays == 5
     pipeline.release_captured_graphs()
     assert runner.num_graphs == 0
+    runner.disable("test eager fallback")
+    torch.testing.assert_close(sample(pipeline, 5, 1, 10), sample(eager, 5, 1, 10), rtol=0, atol=0)

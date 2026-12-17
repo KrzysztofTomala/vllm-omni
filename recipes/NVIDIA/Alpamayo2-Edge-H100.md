@@ -204,17 +204,24 @@ print(trajectory.shape)
 
 ### Optional action expert graph replay
 
-For repeated requests with the same trajectory batch size and maximum
-reasoning prefix length, add this option to the serve command:
+To replay the default ten denoising steps on stage 1, add this option
+to the serve command:
 
 ```bash
 --stage-overrides '{"1":{"enforce_eager":false,"diffusion_use_graph":true}}'
 ```
 
-Stage 1 captures the default ten denoising steps together. Other step
-counts run eagerly. Capture adds latency on a new shape and retains GPU
-memory for the graph and its input buffers, including the reasoning KV.
-Leave the eager default in place for variable shapes or limited GPU memory.
+Each trajectory in the expert batch counts as one row. Stage 1 rounds the
+longest reasoning prefix in that batch up to a multiple of 128 tokens and
+masks the padding. For example, batches of six trajectories with longest
+prefixes of 3262 and 3292 tokens can share a graph at width 3328. The
+requests can have different images, reasoning tokens and noise.
+
+The runner retains up to two shapes. Changing the row count or crossing
+a bucket boundary can require a new capture, which adds latency and uses
+GPU memory. Extra padding can slightly change floating-point results.
+Leave stage 1 eager for exact eager behavior or limited GPU memory.
+Other denoising step counts always run eagerly without extra padding.
 
 ## Verification
 
